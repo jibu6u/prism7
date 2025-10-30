@@ -1,0 +1,608 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+  <title>VR Prism — Full (fixed init & video)</title>
+  <style>
+    :root { --ui-bg: rgba(12,16,22,.92); --ui-border: #1c2733; --ui-fore: #ddecff; --accent:#9bc1ff; }
+    html,body{height:100%;margin:0;background:#071019;color:var(--ui-fore);font-family:system-ui,-apple-system,"Segoe UI",Roboto,"Noto Sans KR",sans-serif;box-sizing:border-box;}
+    body{padding-top:env(safe-area-inset-top);padding-left:env(safe-area-inset-left);padding-right:env(safe-area-inset-right);padding-bottom:env(safe-area-inset-bottom);}
+    canvas{position:fixed;left:0;top:0;width:100%;height:100%;z-index:0;display:block;background:#071019}
+    #ui{position:fixed;top:calc(12px + env(safe-area-inset-top));left:calc(12px + env(safe-area-inset-left));right:calc(12px + env(safe-area-inset-right));bottom:12px;z-index:2200;max-width:1200px;margin:0 auto;background:var(--ui-bg);backdrop-filter:blur(6px);border:1px solid var(--ui-border);border-radius:12px;padding:12px;box-shadow:0 10px 28px rgba(0,0,0,.35);overflow:auto}
+    #ui.hidden{display:none}
+    .row{display:grid;grid-template-columns:160px 1fr 90px;gap:8px;align-items:center;margin:6px 0}
+    input[type=range]{width:100%}
+    input[type=number]{width:100%;padding:6px;background:#0f1620;color:var(--ui-fore);border:1px solid #263346;border-radius:6px;box-sizing:border-box}
+    .numSmall{width:110px;font-size:14px;padding:6px}
+    .numStepper{display:inline-flex;flex-direction:column;gap:2px;margin-left:6px}
+    .numStepper button{width:28px;height:22px;padding:0;border-radius:4px;border:1px solid #263346;background:#14202a;color:var(--ui-fore);cursor:pointer;font-size:12px}
+    select,button{background:#14202a;color:var(--ui-fore);border:1px solid #263346;padding:8px 10px;border-radius:8px;cursor:pointer}
+    .grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+    .seg{border:1px solid #20303b;border-radius:10px;padding:8px;background:linear-gradient(180deg, rgba(255,255,255,0.01), transparent)}
+    .note{font-size:12px;color:#c7d6ee}
+    #labels{position:fixed;top:calc(50% - 12px);left:0;width:100%;z-index:95;pointer-events:none;display:flex;justify-content:space-between;padding:0 18px}
+    .lab{background:rgba(20,26,36,.7);padding:6px 10px;border:1px solid #263346;border-radius:8px;font-weight:700}
+    .collapsed{transform:translateX(-100%);opacity:0;height:0;padding:0;margin:0;overflow:hidden}
+    .collapsed-right{transform:translateX(100%);opacity:0;height:0;padding:0;margin:0;overflow:hidden}
+    #floatingControls{position:fixed;left:50%;transform:translateX(-50%);bottom:18px;z-index:2100;background:var(--ui-bg);padding:8px;border-radius:12px;border:1px solid var(--ui-border);display:flex;gap:8px;align-items:center;box-shadow:0 8px 20px rgba(0,0,0,0.5)}
+    #compactPanel{position:fixed;left:50%;transform:translateX(-50%);bottom:10px;z-index:2100;background:rgba(6,10,14,0.95);padding:8px;border-radius:10px;border:1px solid #263346;max-width:96%;width:780px;max-height:48vh;overflow:auto;display:none}
+    #compactPanel.visible{display:block}
+    #uiForceToggle{position:fixed;top:calc(8px + env(safe-area-inset-top));right:calc(8px + env(safe-area-inset-right));z-index:2300;padding:10px 12px;border-radius:8px;background:#14202a;color:var(--ui-fore);border:1px solid #263346;cursor:pointer;font-weight:700}
+    #dbgVideo{position:fixed;top:calc(8px + env(safe-area-inset-top));left:calc(8px + env(safe-area-inset-left));width:160px;height:auto;z-index:2300;border-radius:8px;border:1px solid rgba(255,255,255,0.04);display:none}
+    #dbgImg{position:fixed;top:calc(8px + env(safe-area-inset-top));left:calc(8px + env(safe-area-inset-left));width:160px;height:auto;z-index:2300;border-radius:8px;border:1px solid rgba(255,255,255,0.04);display:none;object-fit:contain;background:#000}
+    @media (max-width:920px){
+      #ui{left:6px;right:6px;top:calc(6px + env(safe-area-inset-top))}
+      .row{grid-template-columns:140px 1fr}
+      .grid{grid-template-columns:1fr}
+    }
+    #__prism_toast { position: fixed; right: 12px; bottom: 12px; background: rgba(20,26,36,.95); border:1px solid #263346; padding:8px 10px; border-radius:10px; color:#ddecff; font-size:12px; z-index:2600; display:none; }
+  </style>
+</head>
+<body>
+  <!-- three.js loader (cached to IndexedDB) -->
+  <script>
+    const THREE_VERSION_KEY = 'three@0.160.0';
+    const CDN_URL = 'https://unpkg.com/three@0.160.0/build/three.min.js';
+    const DB_NAME = 'three-cache-db';
+    const DB_STORE = 'files';
+    function idbOpen(){ return new Promise((res, rej)=>{ const rq = indexedDB.open(DB_NAME, 1); rq.onupgradeneeded = e => { const db = e.target.result; if (!db.objectStoreNames.contains(DB_STORE)) db.createObjectStore(DB_STORE); }; rq.onsuccess = e => res(e.target.result); rq.onerror = e => rej(e.target.error); }); }
+    function idbGet(key){ return idbOpen().then(db => new Promise((res, rej)=>{ const tx = db.transaction(DB_STORE, 'readonly'); const st = tx.objectStore(DB_STORE); const rq = st.get(key); rq.onsuccess = ()=> res(rq.result); rq.onerror = ()=> rej(rq.error); })); }
+    function idbPut(key, value){ return idbOpen().then(db => new Promise((res, rej)=>{ const tx = db.transaction(DB_STORE, 'readwrite'); const st = tx.objectStore(DB_STORE); const rq = st.put(value, key); rq.onsuccess = ()=> res(true); rq.onerror = ()=> rej(rq.error); })); }
+    function injectScriptText(code){ const blob = new Blob([code], {type:'application/javascript'}); const url = URL.createObjectURL(blob); return new Promise((res, rej)=>{ const s=document.createElement('script'); s.src=url; s.onload=()=>{ URL.revokeObjectURL(url); res(); }; s.onerror=(e)=>{ URL.revokeObjectURL(url); rej(e); }; document.head.appendChild(s); }); }
+
+    (async function startup(){
+      try{
+        const cached = await idbGet(THREE_VERSION_KEY).catch(()=>null);
+        if (cached){ await injectScriptText(cached); console.info('[status] three.js loaded from IndexedDB'); }
+        else {
+          const resp = await fetch(CDN_URL, {cache:'no-store'});
+          if (resp.ok){ const txt = await resp.text(); try{ await idbPut(THREE_VERSION_KEY, txt); console.info('[status] three.js cached'); }catch(e){ console.warn('cache failed', e); } await injectScriptText(txt); console.info('[status] three.js loaded from CDN'); }
+          else throw new Error('CDN fetch failed');
+        }
+      }catch(e){
+        console.warn('three load failed', e);
+        try{ const local = await fetch('three.min.js'); if (local.ok){ const t = await local.text(); await injectScriptText(t); console.info('[status] three.js loaded local'); } }catch(err){ console.warn('local three not found', err); }
+      }
+      // slight delay to let page parse; startPrismApp will still check DOM readiness
+      setTimeout(()=>{ if (window.startPrismApp) window.startPrismApp(); else console.warn('startPrismApp not defined yet'); }, 50);
+      window._threeCacheControls = { idbClear: ()=> idbPut ? idbPut(THREE_VERSION_KEY, '') : Promise.resolve() };
+    })();
+  </script>
+
+  <!-- UI and canvas (unchanged IDs from previous file) -->
+  <canvas id="c" aria-hidden="true"></canvas>
+  <video id="dbgVideo" controls playsinline></video>
+  <img id="dbgImg" alt="preview">
+  <div id="labels"><div class="lab">LEFT</div><div class="lab">RIGHT</div></div>
+  <button id="uiForceToggle" title="UI 토글 (항상 보임)">UI</button>
+  <div id="floatingControls" class="hidden" role="group" aria-label="Playback controls">
+    <button id="fplay">Play</button><button id="fpause">Pause</button><button id="fstop">Stop</button>
+    <label style="margin-left:8px"><input type="checkbox" id="autoHidePlay"> 자동 숨김(재생 시 UI 숨김)</label>
+    <div style="width:12px"></div><div id="smallStatus" class="note">정지</div>
+  </div>
+
+  <div id="compactPanel" aria-hidden="true" role="group" aria-label="Compact parameter controls">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
+      <strong>Compact Controls (UI 숨김 시 사용)</strong>
+      <div><button id="compactToggle">닫기</button></div>
+    </div>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
+      <div class="seg">
+        <strong>Left (좌안)</strong>
+        <div class="row"><div>거리 D (m)</div><input id="compact_L_dist" type="range" min="0.7" max="4" step="0.01" value="2.0"><div><span id="compact_L_dist_v">2.00</span></div></div>
+      </div>
+      <div class="seg">
+        <strong>Right (우안)</strong>
+        <div class="row"><div>거리 D (m)</div><input id="compact_R_dist" type="range" min="0.7" max="4" step="0.01" value="2.0"><div><span id="compact_R_dist_v">2.00</span></div></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Full UI body (kept same IDs) -->
+  <div id="ui" role="region" aria-label="Prism Control UI">
+    <div style="display:flex;align-items:center;gap:10px;justify-content:space-between">
+      <div style="display:flex;gap:8px;align-items:center">
+        <h2 style="margin:0;color:#b7d2ff">VR Prism — Full</h2>
+        <div class="note">F1: UI 토글 · 좌/우 접기 가능 · 비디오 Play는 버튼 누름(사용자 제스처)</div>
+      </div>
+      <div style="display:flex;gap:8px;align-items:center">
+        <button id="foldLeftBtn" title="좌측 패널 접기/펼치기">◀</button>
+        <button id="foldRightBtn" title="우측 패널 접기/펼치기">▶</button>
+      </div>
+    </div>
+
+    <div id="ui-body">
+      <div id="leftPanel" class="seg" role="group" aria-label="Left controls">
+        <strong>콘텐츠 / 좌안</strong>
+        <div class="row"><div>이미지/동영상 업로드</div><input id="asset" type="file" accept="image/*,video/*"><div><button id="clearAsset">초기화</button></div></div>
+        <div class="row"><div>콘텐츠 거리 D (m)</div><input id="L_dist" type="range" min="0.7" max="4" step="0.01" value="2.0"><div><span id="L_dist_v">2.00</span> m</div></div>
+        <div class="row"><div>사이클로 회전 (°)</div><input id="L_roll" type="range" min="-3" max="3" step="0.05" value="0"><div><span id="L_roll_v">0.00</span> °</div></div>
+        <div class="row"><div>토우‑인 (°)</div><input id="L_toe" type="range" min="-2" max="2" step="0.02" value="0"><div><span id="L_toe_v">0.00</span> °</div></div>
+        <hr style="border-color:#16303f;margin:8px 0">
+        <strong>좌안 프리즘 / 확대</strong>
+        <div class="row"><div>Base‑In (Δ)</div><input id="L_BI" type="range" min="0" max="5" step="0.25" value="0"><div><span id="L_BI_v">0.00</span> Δ</div></div>
+        <div class="row"><div>Base‑Out (Δ)</div><input id="L_BO" type="range" min="0" max="5" step="0.25" value="0"><div><span id="L_BO_v">0.00</span> Δ</div></div>
+        <div class="row"><div>Base‑Up (Δ)</div><input id="L_BU" type="range" min="0" max="5" step="0.25" value="0"><div><span id="L_BU_v">0.00</span> Δ</div></div>
+        <div class="row"><div>Base‑Down (Δ)</div><input id="L_BD" type="range" min="0" max="5" step="0.25" value="0"><div><span id="L_BD_v">0.00</span> Δ</div></div>
+        <div class="row"><div>확대 (Scale)</div><input id="L_mag" type="range" min="0.5" max="1.5" step="0.01" value="1.00"><div><span id="L_mag_v">1.00</span> x</div></div>
+        <div class="row"><div>근거리 보정 (m)</div><input id="L_z" type="range" min="-0.10" max="0.10" step="0.001" value="0.000"><div><span id="L_z_v">0.000</span> m</div></div>
+      </div>
+
+      <div id="centerPanel" class="seg" role="group" aria-label="Shared controls" style="min-width:320px;">
+        <strong>미디어 / 재생 / VR / 녹화</strong>
+        <div style="display:flex;gap:8px;margin:6px 0;align-items:center;flex-wrap:wrap;">
+          <button id="uiPlay" disabled>Play</button>
+          <button id="uiPause" disabled>Pause</button>
+          <button id="uiStop" disabled>Stop</button>
+          <label style="margin-left:8px"><input type="checkbox" id="autoHidePlay_ui"> 자동 숨김(재생 시 UI 숨김)</label>
+          <div style="flex:1"></div>
+          <div id="mediaNote" class="note" style="margin-left:8px">비디오 업로드 후 Play 버튼을 눌러주세요</div>
+        </div>
+
+        <div style="display:flex;gap:8px;margin:6px 0;">
+          <button id="enterVR">VR 모드</button>
+          <button id="reset">리셋</button>
+          <button id="runTests">자기진단</button>
+        </div>
+
+        <hr style="border-color:#16303f;margin:8px 0">
+        <strong>미니 상태</strong>
+        <div style="display:flex;gap:8px;align-items:center">
+          <div id="cw_status" class="note">상태: 정지</div>
+          <div style="flex:1"></div>
+          <div class="note">좌/우 별도 파라미터 사용 가능 (지속 동작)</div>
+        </div>
+
+        <hr style="border-color:#16303f;margin:8px 0">
+        <strong>녹화 (양쪽 동시 녹화 — 다운로드는 좌/우 별도)</strong>
+        <div style="display:flex;gap:8px;align-items:center;margin-top:6px;flex-wrap:wrap">
+          <button id="recStart">녹화 시작</button>
+          <button id="recStop" disabled>녹화 중지</button>
+          <button id="recDownloadL" disabled>왼쪽 다운로드</button>
+          <button id="recDownloadR" disabled>오른쪽 다운로드</button>
+          <div style="flex:1"></div>
+          <div id="recStatus" class="note">준비됨</div>
+        </div>
+      </div>
+
+      <div id="rightPanel" class="seg" role="group" aria-label="Right controls">
+        <strong>콘텐츠 / 우안</strong>
+        <div class="row"><div>콘텐츠 거리 D (m)</div><input id="R_dist" type="range" min="0.7" max="4" step="0.01" value="2.0"><div><span id="R_dist_v">2.00</span> m</div></div>
+        <div class="row"><div>사이클로 회전 (°)</div><input id="R_roll" type="range" min="-3" max="3" step="0.05" value="0"><div><span id="R_roll_v">0.00</span> °</div></div>
+        <div class="row"><div>토우‑인 (°)</div><input id="R_toe" type="range" min="-2" max="2" step="0.02" value="0"><div><span id="R_toe_v">0.00</span> °</div></div>
+        <hr style="border-color:#16303f;margin:8px 0">
+        <strong>우안 프리즘 / 확대</strong>
+        <div class="row"><div>Base‑In (Δ)</div><input id="R_BI" type="range" min="0" max="5" step="0.25" value="0"><div><span id="R_BI_v">0.00</span> Δ</div></div>
+        <div class="row"><div>Base‑Out (Δ)</div><input id="R_BO" type="range" min="0" max="5" step="0.25" value="0"><div><span id="R_BO_v">0.00</span> Δ</div></div>
+        <div class="row"><div>Base‑Up (Δ)</div><input id="R_BU" type="range" min="0" max="5" step="0.25" value="0"><div><span id="R_BU_v">0.00</span> Δ</div></div>
+        <div class="row"><div>Base‑Down (Δ)</div><input id="R_BD" type="range" min="0" max="5" step="0.25" value="0"><div><span id="R_BD_v">0.00</span> Δ</div></div>
+        <div class="row"><div>확대 (Scale)</div><input id="R_mag" type="range" min="0.5" max="1.5" step="0.01" value="1.00"><div><span id="R_mag_v">1.00</span> x</div></div>
+        <div class="row"><div>근거리 보정 (m)</div><input id="R_z" type="range" min="-0.10" max="0.10" step="0.001" value="0.000"><div><span id="R_z_v">0.000</span> m</div></div>
+      </div>
+    </div>
+  </div>
+
+  <div id="__prism_toast"></div>
+
+  <!-- EARLY BIND folds / F1 (already attached) -->
+  <script>
+    (function(){
+      function safe$(id){ return document.getElementById(id); }
+      function attachFold(panelId, buttonId, className, openSymbol, closedSymbol){
+        const btn = safe$(buttonId); const panel = safe$(panelId);
+        if(!btn || !panel) return;
+        btn.addEventListener('click', ()=>{ const nowCollapsed = panel.classList.toggle(className); btn.textContent = nowCollapsed ? openSymbol : closedSymbol; try{ if (typeof window.adjustCanvasForUI === 'function') window.adjustCanvasForUI(); else window.dispatchEvent(new Event('resize')); }catch(e){ window.dispatchEvent(new Event('resize')); } });
+      }
+      attachFold('leftPanel','foldLeftBtn','collapsed','▶','◀');
+      attachFold('rightPanel','foldRightBtn','collapsed-right','◀','▶');
+      const compactToggle = safe$('compactToggle'); if (compactToggle) compactToggle.addEventListener('click', ()=>{ const cp = safe$('compactPanel'); if(cp){ cp.classList.remove('visible'); cp.setAttribute('aria-hidden','true'); } try{ if (typeof window.adjustCanvasForUI === 'function') window.adjustCanvasForUI(); else window.dispatchEvent(new Event('resize')); }catch(e){ window.dispatchEvent(new Event('resize')); } });
+      const uiForce = safe$('uiForceToggle'); if (uiForce) uiForce.addEventListener('click', ()=>{ const uiEl = safe$('ui'); if(!uiEl) return; uiEl.classList.toggle('hidden'); const compact = safe$('compactPanel'); if (uiEl.classList.contains('hidden')){ if (compact){ compact.classList.add('visible'); compact.setAttribute('aria-hidden','false'); } } else { if (compact){ compact.classList.remove('visible'); compact.setAttribute('aria-hidden','true'); } } try{ if (typeof window.adjustCanvasForUI === 'function') window.adjustCanvasForUI(); else window.dispatchEvent(new Event('resize')); }catch(e){ window.dispatchEvent(new Event('resize')); } });
+      document.addEventListener('keydown', (e)=>{ if (e.key === 'F1'){ e.preventDefault(); const uiEl = safe$('ui'); if(!uiEl) return; uiEl.classList.toggle('hidden'); const compact = safe$('compactPanel'); if (uiEl.classList.contains('hidden')){ if (compact){ compact.classList.add('visible'); compact.setAttribute('aria-hidden','false'); } } else { if (compact){ compact.classList.remove('visible'); compact.setAttribute('aria-hidden','true'); } } try{ if (typeof window.adjustCanvasForUI === 'function') window.adjustCanvasForUI(); else window.dispatchEvent(new Event('resize')); }catch(e){ window.dispatchEvent(new Event('resize')); } } });
+    })();
+  </script>
+
+  <!-- START: main app initializer (safe: waits for DOM parsed and guards missing elements) -->
+  <script>
+    window.startPrismApp = async function(){
+      // Ensure DOM fully parsed before querying elements (fixes null addEventListener errors)
+      if (document.readyState === 'loading'){
+        await new Promise(res => document.addEventListener('DOMContentLoaded', res, { once: true }));
+      }
+
+      const $ = id => document.getElementById(id);
+      const toast = $('__prism_toast');
+      function showToast(msg, t=2500){ if(!toast) return; toast.textContent = msg; toast.style.display='block'; clearTimeout(showToast._t); showToast._t = setTimeout(()=>{ toast.style.display='none'; }, t); }
+
+      if (typeof THREE === 'undefined'){
+        console.error('startPrismApp: THREE missing');
+        showToast('three.js가 로드되지 않았습니다');
+        return;
+      }
+
+      // Wrap whole init in try/catch to capture unexpected nulls
+      try{
+        // -- Renderer / Scene setup (same as before) --
+        const canvas = $('c');
+        const renderer = new THREE.WebGLRenderer({ antialias:true, canvas, preserveDrawingBuffer:true });
+        renderer.setPixelRatio(Math.min(2, window.devicePixelRatio||1));
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.xr.enabled = true;
+
+        const scene = new THREE.Scene(); scene.background = new THREE.Color(0x071019);
+        const camera = new THREE.PerspectiveCamera(65, window.innerWidth/window.innerHeight, 0.01, 100);
+        camera.position.set(0,0,0.2);
+        scene.add(new THREE.HemisphereLight(0x99ccff,0x112233,0.6));
+
+        function makeCalibrationTexture(w,h){
+          const cvs = document.createElement('canvas'); cvs.width=w; cvs.height=h; const ctx=cvs.getContext('2d');
+          ctx.fillStyle='#0e141d'; ctx.fillRect(0,0,w,h);
+          ctx.strokeStyle='#5f8ad4'; ctx.lineWidth=2; for(let r=60;r<Math.min(w,h)/2;r+=80){ ctx.beginPath(); ctx.arc(w/2,h/2,r,0,Math.PI*2); ctx.stroke(); }
+          ctx.fillStyle='#b7d2ff'; ctx.font='20px system-ui'; ctx.textAlign='center'; ctx.fillText('Calibration Grid — Prism Demo', w/2, 36);
+          return new THREE.CanvasTexture(cvs);
+        }
+        const gridTex = makeCalibrationTexture(1024,1024);
+        gridTex.wrapS = gridTex.wrapT = THREE.RepeatWrapping;
+
+        const planeGeom = new THREE.PlaneGeometry(1.6, 0.9, 1, 1);
+        const leftMat = new THREE.MeshBasicMaterial({ map: gridTex, toneMapped:false, side: THREE.DoubleSide });
+        const rightMat = new THREE.MeshBasicMaterial({ map: gridTex, toneMapped:false, side: THREE.DoubleSide });
+        const leftPlane = new THREE.Mesh(planeGeom, leftMat);
+        const rightPlane = new THREE.Mesh(planeGeom, rightMat);
+        leftPlane.layers.set(1); rightPlane.layers.set(2);
+        scene.add(leftPlane, rightPlane);
+
+        function makeFixationCross(){ const g=new THREE.Group(); const geo=new THREE.BoxGeometry(0.02,0.002,0.001); const mat=new THREE.MeshBasicMaterial({color:0xffe9a6}); const h=new THREE.Mesh(geo,mat); const v=new THREE.Mesh(geo,mat); v.rotation.z=Math.PI/2; g.add(h,v); return g; }
+        const cross = makeFixationCross(); scene.add(cross);
+
+        // targets
+        const rightDotRadius = 0.012;
+        const rightDotGeom = new THREE.CircleGeometry(rightDotRadius, 32);
+        const rightDotMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+        const rightTarget = new THREE.Mesh(rightDotGeom, rightDotMat); rightTarget.layers.set(2);
+        const ringInner = rightDotRadius * 1.05;
+        const ringOuter = rightDotRadius * 1.5;
+        const leftRingGeom = new THREE.RingGeometry(ringInner, ringOuter, 64);
+        const leftRingMat = new THREE.MeshBasicMaterial({ color: 0xffffff, side: THREE.DoubleSide });
+        const leftTarget = new THREE.Mesh(leftRingGeom, leftRingMat); leftTarget.layers.set(1);
+        scene.add(leftTarget, rightTarget);
+        let targetsVisible = true;
+
+        // state
+        const state = {
+          L_D:2.0, R_D:2.0,
+          L_roll:0, R_roll:0,
+          L_toe:0, R_toe:0,
+          L_BI:0,L_BO:0,L_BU:0,L_BD:0,
+          R_BI:0,R_BO:0,R_BU:0,R_BD:0,
+          L_mag:1.0,R_mag:1.0,
+          L_z:0,R_z:0,
+          L_anim:{x:0,y:0}, R_anim:{x:0,y:0},
+          assetType:'none', video:null, videoTex:null, imageTex:null
+        };
+        window.prismState = state;
+
+        // cw controller (kept minimal)
+        const cw = { mode:'reflect', baseDegL:90, baseRadL:-Math.PI/2, baseDegR:270, baseRadR:-3*Math.PI/2, ampMetersL:0.01, ampMetersR:0.01, durationMsL:3000, durationMsR:3000, runningLeft:false, runningRight:false, started:false, startTime:0, easingType:'sin', easingPower:1.0 };
+
+        // bind ranges safely (guard missing elements)
+        function safeBindRange(id, stateKey, labelId, digits=2){
+          const el = document.getElementById(id);
+          const lab = document.getElementById(labelId);
+          if (!el) { console.warn('Missing range element:', id); return; }
+          const on = ()=>{ const n=parseFloat(el.value); state[stateKey]=Number.isFinite(n)?n:0; if(lab) lab.textContent = Number(state[stateKey]).toFixed(digits); };
+          el.addEventListener('input', on);
+          on();
+        }
+        safeBindRange('L_dist','L_D','L_dist_v',2);
+        safeBindRange('R_dist','R_D','R_dist_v',2);
+        safeBindRange('L_roll','L_roll','L_roll_v',2);
+        safeBindRange('R_roll','R_roll','R_roll_v',2);
+        safeBindRange('L_toe','L_toe','L_toe_v',2);
+        safeBindRange('R_toe','R_toe','R_toe_v',2);
+
+        // prism sliders
+        ['L_BI','L_BO','L_BU','L_BD','R_BI','R_BO','R_BU','R_BD'].forEach(id=>{
+          const el = document.getElementById(id), lab = document.getElementById(id+'_v');
+          if (!el) { console.warn('Missing prism element:', id); return; }
+          el.addEventListener('input', ()=>{ const n=parseFloat(el.value); state[id]=Number.isFinite(n)?n:0; if(lab) lab.textContent = Number(state[id]).toFixed(2); });
+          el.dispatchEvent(new Event('input'));
+        });
+        ['L_mag','R_mag'].forEach(id=>{ const el=document.getElementById(id), lab=document.getElementById(id+'_v'); if(!el){ console.warn('missing',id); return; } el.addEventListener('input', ()=>{ const n=parseFloat(el.value); state[id]=Number.isFinite(n)?n:0; if(lab) lab.textContent = Number(state[id]).toFixed(2); }); el.dispatchEvent(new Event('input')); });
+        ['L_z','R_z'].forEach(id=>{ const el=document.getElementById(id), lab=document.getElementById(id+'_v'); if(!el) return; el.addEventListener('input', ()=>{ const n=parseFloat(el.value); state[id]=Number.isFinite(n)?n:0; if(lab) lab.textContent = Number(state[id]).toFixed(3); }); el.dispatchEvent(new Event('input')); });
+
+        // helper for two-way controls (guarding existence)
+        function twoWaySafe(rangeId, numId, onChange){
+          const r = document.getElementById(rangeId), n = document.getElementById(numId);
+          if(!r || !n) { console.warn('Missing two-way controls:', rangeId, numId); return; }
+          const fromRange = ()=>{ const v=r.value; n.value=v; if(onChange) onChange(Number(v)); r.dispatchEvent(new Event('input')); n.dispatchEvent(new Event('input')); };
+          const fromNum = ()=>{ const v=n.value; r.value=v; if(onChange) onChange(Number(v)); r.dispatchEvent(new Event('input')); n.dispatchEvent(new Event('input')); };
+          r.addEventListener('input', fromRange); n.addEventListener('input', fromNum); fromRange();
+        }
+        twoWaySafe('cw_angle_L','cw_angle_L_num', v=>{ cw.baseDegL=v; cw.baseRadL=-v*Math.PI/180; setText('cw_angle_L_v',Number(v).toFixed(1)); });
+        twoWaySafe('cw_angle_R','cw_angle_R_num', v=>{ cw.baseDegR=v; cw.baseRadR=-v*Math.PI/180; setText('cw_angle_R_v',Number(v).toFixed(1)); });
+        twoWaySafe('cw_amp_L','cw_amp_L_num', v=>{ cw.ampMetersL=Number(v)/1000; setText('cw_amp_L_v',Number(v).toFixed(1)); });
+        twoWaySafe('cw_amp_R','cw_amp_R_num', v=>{ cw.ampMetersR=Number(v)/1000; setText('cw_amp_R_v',Number(v).toFixed(1)); });
+        twoWaySafe('cw_duration_L','cw_duration_L_num', v=>{ cw.durationMsL = Number(v)*1000; setText('cw_duration_L_v',Number(v).toFixed(1)); });
+        twoWaySafe('cw_duration_R','cw_duration_R_num', v=>{ cw.durationMsR = Number(v)*1000; setText('cw_duration_R_v',Number(v).toFixed(1)); });
+
+        // steppers (safe)
+        document.querySelectorAll('.numStepper button').forEach(btn=>{
+          btn.addEventListener('click', ()=>{
+            const targetId = btn.getAttribute('data-target');
+            const dir = btn.getAttribute('data-dir');
+            const el = document.getElementById(targetId);
+            if (!el) return;
+            const step = parseFloat(el.step) || 1;
+            let val = parseFloat(el.value) || 0;
+            val = dir === 'up' ? val + step : val - step;
+            if (el.min !== '') val = Math.max(parseFloat(el.min), val);
+            if (el.max !== '') val = Math.min(parseFloat(el.max), val);
+            const decimals = (step % 1 === 0) ? 0 : (step.toString().split('.')[1] || '').length;
+            el.value = Number(val).toFixed(decimals);
+            el.dispatchEvent(new Event('input'));
+          });
+        });
+
+        // fold/button bindings (app-level also)
+        const foldLeftBtn = $('foldLeftBtn'), foldRightBtn = $('foldRightBtn'), uiForceToggle = $('uiForceToggle'), compactToggle = $('compactToggle');
+        if (foldLeftBtn && $('leftPanel')) foldLeftBtn.addEventListener('click', ()=>{ $('leftPanel').classList.toggle('collapsed'); foldLeftBtn.textContent = $('leftPanel').classList.contains('collapsed') ? '▶' : '◀'; adjustCanvasForUI(); });
+        if (foldRightBtn && $('rightPanel')) foldRightBtn.addEventListener('click', ()=>{ $('rightPanel').classList.toggle('collapsed-right'); foldRightBtn.textContent = $('rightPanel').classList.contains('collapsed-right') ? '◀' : '▶'; adjustCanvasForUI(); });
+        if (compactToggle) compactToggle.addEventListener('click', ()=>{ const cp=$('compactPanel'); if(cp){ cp.classList.remove('visible'); cp.setAttribute('aria-hidden','true'); } adjustCanvasForUI(); });
+        if (uiForceToggle) uiForceToggle.addEventListener('click', ()=>{ const uiEl = $('ui'); if(!uiEl) return; uiEl.classList.toggle('hidden'); const compact = $('compactPanel'); if (uiEl.classList.contains('hidden')){ if (compact){ compact.classList.add('visible'); compact.setAttribute('aria-hidden','false'); } } else { if (compact){ compact.classList.remove('visible'); compact.setAttribute('aria-hidden','true'); } } adjustCanvasForUI(); });
+
+        // ensure key binding present (F1)
+        document.addEventListener('keydown', (e)=>{ if (e.key === 'F1'){ e.preventDefault(); const uiEl = $('ui'); if(!uiEl) return; uiEl.classList.toggle('hidden'); const compact = $('compactPanel'); if (uiEl.classList.contains('hidden')){ if (compact){ compact.classList.add('visible'); compact.setAttribute('aria-hidden','false'); } } else { if (compact){ compact.classList.remove('visible'); compact.setAttribute('aria-hidden','true'); } } adjustCanvasForUI(); updateFloatingControlsVisibility(); } });
+
+        // Video/Image handling variables
+        const dbgVideoEl = $('dbgVideo'), dbgImgEl = $('dbgImg');
+        dbgVideoEl.style.display = 'none'; dbgImgEl.style.display = 'none';
+        let currentVideo = null, currentVideoTexture = null, currentVideoURL = null, currentImageTex = null;
+
+        // file input handler (safe)
+        const assetInput = $('asset');
+        if (assetInput){
+          assetInput.addEventListener('change', async (ev)=>{
+            const f = assetInput.files && assetInput.files[0];
+            if (!f) return;
+            // cleanup previous
+            try{ if (currentVideo){ currentVideo.pause(); currentVideo.src=''; currentVideo=null; } }catch(e){}
+            try{ if (currentVideoTexture){ currentVideoTexture.dispose(); currentVideoTexture=null; } }catch(e){}
+            try{ if (currentImageTex){ currentImageTex.dispose(); currentImageTex=null; } }catch(e){}
+            try{ if (currentVideoURL){ URL.revokeObjectURL(currentVideoURL); currentVideoURL=null; } }catch(e){}
+
+            if (f.type.startsWith('image/')){
+              try{
+                const dataUrl = await new Promise((res,rej)=>{ const r=new FileReader(); r.onload=()=>res(r.result); r.onerror=()=>rej(); r.readAsDataURL(f); });
+                const img = new Image(); img.src = dataUrl; await img.decode();
+                currentImageTex = new THREE.Texture(img); currentImageTex.needsUpdate = true;
+                leftPlane.material.map = currentImageTex; rightPlane.material.map = currentImageTex;
+                leftPlane.material.side = rightPlane.material.side = THREE.DoubleSide;
+                leftPlane.material.needsUpdate = rightPlane.material.needsUpdate = true;
+                state.assetType='image'; state.imageTex = currentImageTex;
+                dbgImgEl.src = dataUrl; dbgImgEl.style.display='block';
+                showToast('이미지 적용됨');
+                $('recStart').disabled = false;
+              }catch(err){ console.error(err); showToast('이미지 로드 실패'); }
+              return;
+            }
+
+            if (f.type.startsWith('video/')){
+              try{
+                currentVideoURL = URL.createObjectURL(f);
+                const vid = document.createElement('video');
+                vid.src = currentVideoURL;
+                vid.loop = true; vid.playsInline = true; vid.muted = true; vid.crossOrigin='anonymous'; vid.preload='auto';
+                const onPlayable = ()=> {
+                  if (currentVideoTexture) return;
+                  try{
+                    currentVideoTexture = new THREE.VideoTexture(vid);
+                    currentVideoTexture.minFilter = THREE.LinearFilter; currentVideoTexture.magFilter = THREE.LinearFilter;
+                    currentVideoTexture.format = THREE.RGBAFormat;
+                    leftPlane.material.map = currentVideoTexture;
+                    rightPlane.material.map = currentVideoTexture;
+                    leftPlane.material.side = rightPlane.material.side = THREE.DoubleSide;
+                    leftPlane.material.needsUpdate = rightPlane.material.needsUpdate = true;
+                    currentVideo = vid;
+                    state.assetType='video'; state.video = vid; state.videoTex = currentVideoTexture;
+                    vid.addEventListener('play', ()=>{ $('uiPlay').disabled = true; $('uiPause').disabled = false; });
+                    vid.addEventListener('pause', ()=>{ $('uiPlay').disabled = false; $('uiPause').disabled = true; });
+                    vid.addEventListener('error', (e)=>{ console.error('video element error', e); showToast('비디오 에러 (콘솔 확인)'); });
+                    showToast('비디오 텍스처 준비됨 — Play로 재생');
+                    $('recStart').disabled = false;
+                  }catch(e){ console.error('VideoTexture create failed', e); showToast('VideoTexture 생성 실패'); }
+                };
+                vid.addEventListener('canplay', onPlayable);
+                vid.addEventListener('loadedmetadata', onPlayable);
+                vid.addEventListener('error', (e)=>{ console.error('video load err', e); showToast('비디오 로드 에러'); });
+                dbgVideoEl.src = currentVideoURL; dbgVideoEl.style.display='block'; dbgVideoEl.muted = true;
+                try{ await dbgVideoEl.play(); }catch(e){}
+                showToast('비디오 프리뷰 준비됨 — Play로 동기화하세요');
+              }catch(err){ console.error(err); showToast('비디오 처리 실패'); }
+              return;
+            }
+
+            showToast('지원하지 않는 파일 형식');
+          });
+        } else {
+          console.warn('asset input not found');
+        }
+
+        // Play/Pause/Stop with muted-play fallback
+        const uiPlay = $('uiPlay'), uiPause = $('uiPause'), uiStop = $('uiStop');
+        if (uiPlay) uiPlay.addEventListener('click', async ()=>{
+          const v = currentVideo || dbgVideoEl;
+          if (!v){ showToast('재생할 비디오 없음'); return; }
+          try{
+            v.muted = true; // muted-play to satisfy autoplay policies
+            await v.play();
+            showToast('비디오 재생 중');
+          }catch(err){ console.warn('play failed', err); showToast('비디오 재생 실패: ' + (err && err.message ? err.message : String(err))); }
+          try{ if (currentVideoTexture) currentVideoTexture.needsUpdate = true; }catch(e){}
+          updateFloatingControlsVisibility();
+        });
+        if (uiPause) uiPause.addEventListener('click', ()=>{ try{ (currentVideo || dbgVideoEl).pause(); showToast('일시정지'); }catch(e){} updateFloatingControlsVisibility(); });
+        if (uiStop) uiStop.addEventListener('click', ()=>{ try{ const v = currentVideo || dbgVideoEl; v.pause(); v.currentTime = 0; showToast('정지'); }catch(e){} updateFloatingControlsVisibility(); });
+
+        // floating play controls
+        const fplay = $('fplay'), fpause = $('fpause'), fstop = $('fstop');
+        if (fplay) fplay.addEventListener('click', ()=> { if ($('uiPlay')) $('uiPlay').click(); });
+        if (fpause) fpause.addEventListener('click', ()=> { if ($('uiPause')) $('uiPause').click(); });
+        if (fstop) fstop.addEventListener('click', ()=> { if ($('uiStop')) $('uiStop').click(); });
+
+        // Recording buttons already bound earlier -- safe guards
+        // cw_start / cw_stop bindings (guard)
+        const cwStart = $('cw_start'), cwStop = $('cw_stop'), cwToggle = $('cw_toggleTargets');
+        if (cwStart) cwStart.addEventListener('click', ()=>{ const leftEnabled = $('cw_left') ? $('cw_left').checked : true; const rightEnabled = $('cw_right') ? $('cw_right').checked : true; if (!leftEnabled && !rightEnabled){ showToast('Left 또는 Right 중 적어도 하나 선택하세요'); return; } cw.mode = $('cw_mode') ? $('cw_mode').value : cw.mode; cw.started = true; cw.runningLeft = leftEnabled; cw.runningRight = rightEnabled; cw.startTime = performance.now(); setText('cw_status','상태: 실행 중'); });
+        if (cwStop) cwStop.addEventListener('click', ()=> { cw.started=false; cw.runningLeft=false; cw.runningRight=false; setText('cw_status','상태: 정지'); });
+
+        if (cwToggle) cwToggle.addEventListener('click', ()=>{ targetsVisible = !targetsVisible; leftTarget.visible = rightTarget.visible = targetsVisible; });
+
+        // reset & runTests (guard)
+        const resetBtn = $('reset'), runTestsBtn = $('runTests');
+        if (resetBtn) resetBtn.addEventListener('click', ()=>{ // re-use earlier reset logic simply
+          // trigger simple reload of app state: remove textures and reset sliders
+          try{ if (currentVideo){ currentVideo.pause(); currentVideo.src=''; currentVideo=null; } }catch(e){}
+          try{ if (currentVideoTexture){ currentVideoTexture.dispose(); currentVideoTexture=null; } }catch(e){}
+          try{ if (currentImageTex){ currentImageTex.dispose(); currentImageTex=null; } }catch(e){}
+          // reset sliders to default (attempt best-effort)
+          ['L_dist','R_dist','L_roll','R_roll','L_toe','R_toe','L_BI','L_BO','L_BU','L_BD','R_BI','R_BO','R_BU','R_BD','L_mag','R_mag','L_z','R_z'].forEach(id=>{ const el=$(id); if(el) { el.value = (id==='L_mag'||id==='R_mag')?1.0:0; el.dispatchEvent(new Event('input')); } });
+          showToast('리셋 완료');
+        });
+        if (runTestsBtn) runTestsBtn.addEventListener('click', ()=> { console.log('debug:', window._prism_debug); showToast('자기진단: 콘솔을 확인하세요'); });
+
+        // update floating controls visibility
+        function updateFloatingControlsVisibility(){
+          const uiHidden = $('ui') && $('ui').classList.contains('hidden');
+          if (uiHidden) { if ($('floatingControls')) $('floatingControls').classList.remove('hidden'); }
+          else {
+            if (state.video && !state.video.paused && $('autoHidePlay') && $('autoHidePlay').checked) { if ($('floatingControls')) $('floatingControls').classList.remove('hidden'); }
+            else { if ($('floatingControls')) $('floatingControls').classList.add('hidden'); }
+          }
+        }
+
+        // applyPrism and render loop already implemented earlier - reuse core logic
+        function applyPrism(){
+          try{
+            const DL = Number.isFinite(state.L_D) && state.L_D > 0.05 ? state.L_D : 2.0;
+            const DR = Number.isFinite(state.R_D) && state.R_D > 0.05 ? state.R_D : 2.0;
+            const s = (delta, D)=> 0.01 * (Number.isFinite(delta)?delta:0) * D;
+            const xL = s(state.L_BI, DL) - s(state.L_BO, DL), xR = -s(state.R_BI, DR) + s(state.R_BO, DR);
+            const yL = s(state.L_BU, DL) - s(state.L_BD, DL), yR = s(state.R_BU, DR) - s(state.R_BD, DR);
+            const zL = -DL + (Number.isFinite(state.L_z)?state.L_z:0), zR = -DR + (Number.isFinite(state.R_z)?state.R_z:0);
+            leftPlane.position.set( xL + state.L_anim.x, yL + state.L_anim.y, zL );
+            rightPlane.position.set( xR + state.R_anim.x, yR + state.R_anim.y, zR );
+            const magL = Number.isFinite(state.L_mag)?state.L_mag:1.0, magR = Number.isFinite(state.R_mag)?state.R_mag:1.0;
+            leftPlane.scale.set(magL, magL, 1); rightPlane.scale.set(magR, magR, 1);
+            leftPlane.rotation.z = THREE.MathUtils.degToRad( (Number.isFinite(state.L_roll)?state.L_roll:0) );
+            rightPlane.rotation.z = THREE.MathUtils.degToRad( (Number.isFinite(state.R_roll)?state.R_roll:0) );
+            leftPlane.rotation.y = THREE.MathUtils.degToRad( (Number.isFinite(state.L_toe)?state.L_toe:0) );
+            rightPlane.rotation.y = THREE.MathUtils.degToRad( (Number.isFinite(state.R_toe)?state.R_toe:0) );
+            cross.position.set(0,0, -Math.min(DL,DR));
+            if (currentVideoTexture){
+              leftPlane.material.map = currentVideoTexture;
+              rightPlane.material.map = currentVideoTexture;
+              leftPlane.material.side = rightPlane.material.side = THREE.DoubleSide;
+              leftPlane.material.needsUpdate = rightPlane.material.needsUpdate = true;
+            }
+            leftTarget.position.set( xL + state.L_anim.x, yL + state.L_anim.y, zL + 0.02 );
+            rightTarget.position.set( xR + state.R_anim.x, yR + state.R_anim.y, zR + 0.02 );
+            leftTarget.visible = rightTarget.visible = targetsVisible;
+            window._prism_debug = { leftPlane, rightPlane, leftTarget, rightTarget, cross, state };
+          }catch(e){ console.error('[applyPrism] error', e); }
+        }
+
+        // render loop (already created by renderer.setAnimationLoop earlier in previous file; implement here)
+        renderer.setAnimationLoop((time)=>{
+          try{
+            // update cw animations
+            if (cw.started){
+              const elapsed = performance.now() - cw.startTime;
+              // left
+              if (cw.runningLeft){
+                if (cw.mode === 'reflect'){
+                  const tIn = (elapsed % cw.durationMsL) / cw.durationMsL;
+                  const ease = cw.easingType === 'sin' ? Math.sin(Math.PI * tIn) : (tIn <= 0.5 ? Math.pow(2*tIn, cw.easingPower) * 0.5 : 1 - 0.5 * Math.pow(2*(1-tIn), cw.easingPower));
+                  const off = ease * cw.ampMetersL;
+                  state.L_anim.x = off * Math.cos(cw.baseRadL);
+                  state.L_anim.y = off * Math.sin(cw.baseRadL);
+                } else {
+                  const tNorm = (elapsed % cw.durationMsL) / cw.durationMsL;
+                  const angleNow = cw.baseRadL - 2*Math.PI * tNorm;
+                  state.L_anim.x = cw.ampMetersL * Math.cos(angleNow);
+                  state.L_anim.y = cw.ampMetersL * Math.sin(angleNow);
+                }
+              }
+              // right
+              if (cw.runningRight){
+                if (cw.mode === 'reflect'){
+                  const tIn = (elapsed % cw.durationMsR) / cw.durationMsR;
+                  const ease = cw.easingType === 'sin' ? Math.sin(Math.PI * tIn) : (tIn <= 0.5 ? Math.pow(2*tIn, cw.easingPower) * 0.5 : 1 - 0.5 * Math.pow(2*(1-tIn), cw.easingPower));
+                  const off = ease * cw.ampMetersR;
+                  state.R_anim.x = off * Math.cos(cw.baseRadR);
+                  state.R_anim.y = off * Math.sin(cw.baseRadR);
+                } else {
+                  const tNorm = (elapsed % cw.durationMsR) / cw.durationMsR;
+                  const angleNow = cw.baseRadR - 2*Math.PI * tNorm;
+                  state.R_anim.x = cw.ampMetersR * Math.cos(angleNow);
+                  state.R_anim.y = cw.ampMetersR * Math.sin(angleNow);
+                }
+              }
+            }
+
+            // update video texture each frame if ready
+            try{
+              if (currentVideoTexture && currentVideo && currentVideo.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA){
+                currentVideoTexture.needsUpdate = true;
+              }
+            }catch(e){ console.warn('video texture update error', e); }
+
+            applyPrism();
+
+            // split render
+            const w = window.innerWidth;
+            const uiEl = $('ui');
+            let hAvail = window.innerHeight;
+            if (uiEl && !uiEl.classList.contains('hidden')){
+              const rect = uiEl.getBoundingClientRect();
+              hAvail = Math.max(64, Math.floor(window.innerHeight - rect.height - 18));
+              canvas.style.height = hAvail + 'px';
+            } else {
+              canvas.style.height = window.innerHeight + 'px';
+              hAvail = window.innerHeight;
+            }
+            renderer.setSize(w, hAvail, false);
+            renderer.setScissorTest(true);
+            camera.aspect = w / hAvail; camera.updateProjectionMatrix();
+
+            // left
+            camera.layers.set(1);
+            renderer.setViewport(0,0, Math.floor(w/2), hAvail);
+            renderer.setScissor(0,0, Math.floor(w/2), hAvail);
+            renderer.render(scene, camera);
+
+            // right
+            camera.layers.set(2);
+            renderer.setViewport(Math.floor(w/2),0, Math.ceil(w/2), hAvail);
+            renderer.setScissor(Math.floor(w/2),0, Math.ceil(w/2), hAvail);
+            renderer.render(scene, camera);
+
+            renderer.setScissorTest(false);
+            updateFloatingControlsVisibility();
+          }catch(e){
+            console.error('render loop error', e);
+          }
+        }); // end renderer loop
+
+        // expose internal objects for debugging
+        window._prism_debug = { leftPlane, rightPlane, leftTarget, rightTarget, cross, scene, renderer };
+
+        showToast('앱 초기화 완료');
+      }catch(err){
+        console.error('startPrismApp init error', err);
+        try{ if (typeof showToast === 'function') showToast('앱 초기화 중 오류 발생: 콘솔 확인'); }catch(e){}
+      }
+    }; // end startPrismApp
+  </script>
+</body>
+</html>
